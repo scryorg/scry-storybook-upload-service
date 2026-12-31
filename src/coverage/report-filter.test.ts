@@ -185,6 +185,16 @@ describe('CoverageReportFilter limits', () => {
     expect(() => filter(text)).not.toThrow();
   });
 
+  it('keeps no bookkeeping for groups that a repeated key replaced', () => {
+    const tracked = (repeats: number) => {
+      const subject = new CoverageReportFilter(() => undefined);
+      const members = '"execution":{},"git":{},"execution":{"executed":true},"git":{"branch":"b"},'.repeat(repeats);
+      subject.write(new TextEncoder().encode(`{${members}"end":0}`));
+      return (subject as unknown as { fieldSizes: Map<unknown, unknown> }).fieldSizes.size;
+    };
+    expect(tracked(1_000)).toBe(tracked(1));
+  });
+
   it('refuses a captured field above the cap', () => {
     const text = JSON.stringify({ summary: 'x'.repeat(MAX_CAPTURE_BYTES) });
     expect(() => filter(text)).toThrow(CoverageFieldsTooLargeError);

@@ -384,6 +384,7 @@ export class CoverageReportFilter {
     const group = this.fields[name] as Fields | undefined;
     if (!group) return;
     for (const member of [...this.sizesOf(group).keys()]) this.release(group, member);
+    this.fieldSizes.delete(group);
     delete this.fields[name];
   }
 
