@@ -1,7 +1,7 @@
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { createCapturePresignClient, presignBlobPut, presignCapturePut } from './storage.capture-presign.js';
-import { StorageService, BlobPresignOptions, CapturePresignOptions, StorageKeyPage, StorageObjectMeta, StorageObjectRange, UploadResult } from './storage.service.js';
+import { StorageService, BlobPresignOptions, CapturePresignOptions, StorageKeyPage, StorageObjectMeta, StorageObjectRange, MultipartUpload, UploadResult } from './storage.service.js';
 
 // Define the shape of the configuration object, similar to the Node.js version.
 type R2Config = {
@@ -56,6 +56,21 @@ export class R2S3StorageService implements StorageService {
       url: `${this.publicUrlBase}/${object.key}`,
       path: object.key,
       versionId: object.version,
+    };
+  }
+
+  async createMultipartUpload(key: string, contentType: string): Promise<MultipartUpload> {
+    const upload = await this.bucket.createMultipartUpload(key, { httpMetadata: { contentType } });
+    const parts: R2UploadedPart[] = [];
+    return {
+      uploadPart: async (partNumber, bytes) => {
+        parts.push(await upload.uploadPart(partNumber, bytes));
+      },
+      complete: async () => {
+        const object = await upload.complete(parts);
+        return { url: `${this.publicUrlBase}/${object.key}`, path: object.key, versionId: object.version };
+      },
+      abort: () => upload.abort(),
     };
   }
 

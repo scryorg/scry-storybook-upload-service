@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { StorageService, StorageKeyPage, StorageObjectMeta, StorageObjectRange, UploadResult } from './storage.service.js';
+import { StorageService, StorageKeyPage, StorageObjectMeta, StorageObjectRange, UploadResult, MultipartUpload } from './storage.service.js';
 
 /**
  * A mock StorageService implementation for testing that returns
@@ -28,6 +28,19 @@ export class MockStorageService implements StorageService {
       url: `${this.baseUrl}/${key}`,
       path: key,
       versionId: `test-version-${Date.now()}`,
+    };
+  }
+
+  async createMultipartUpload(key: string, contentType: string): Promise<MultipartUpload> {
+    const parts: Uint8Array[] = [];
+    return {
+      uploadPart: async (partNumber, bytes) => {
+        parts[partNumber - 1] = bytes.slice();
+      },
+      complete: () => this.upload(key, Buffer.concat(parts), contentType),
+      abort: async () => {
+        parts.length = 0;
+      },
     };
   }
 

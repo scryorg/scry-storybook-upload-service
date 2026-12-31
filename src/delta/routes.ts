@@ -13,6 +13,7 @@
  * when off. `apiKeyAuth` (mounted on `/delta/:project/*`) has already checked the key against the project in the URL;
  * the three paths are the only delta entries in DEVICE_KEY_ROUTES. Log lines carry counts only, never a name, hash or path.
  */
+import { readCapped } from '../utils/read-capped.js';
 import { createRoute, z, type OpenAPIHono } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { log, reqFields, reportError } from '../lib/log.js';
@@ -147,31 +148,6 @@ export const commitRoute = createRoute({
     503: errorResponse('delta_disabled'),
   },
 });
-
-/** The whole body, or null as soon as more than `max` bytes have arrived (the rest of the stream is cancelled unread). */
-async function readCapped(body: ReadableStream<Uint8Array> | null, max: number): Promise<Uint8Array | null> {
-  if (!body) return new Uint8Array(0);
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > max) {
-      await reader.cancel().catch(() => undefined);
-      return null;
-    }
-    chunks.push(value);
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
 
 /** One refusal: fixed words in the line and the body, nothing the client sent. */
 function refuse(c: Ctx, status: Status, code: string, message: string, extra: Record<string, unknown> = {}) {
