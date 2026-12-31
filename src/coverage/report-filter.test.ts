@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CoverageReportFilter } from './report-filter.js';
+import { CoverageFieldsTooLargeError, CoverageJsonError, CoverageReportFilter, MAX_CAPTURE_BYTES } from './report-filter.js';
 
 // Seeded so a failure can be replayed.
 let seed = 1;
@@ -162,5 +162,42 @@ describe('CoverageReportFilter', () => {
       }
       attempt(Uint8Array.from(bytes));
     }
+  });
+});
+
+describe('CoverageReportFilter limits', () => {
+  const filter = (text: string) => run(new TextEncoder().encode(text), 65_536);
+
+  it('accepts many small stories: released key bytes do not count against the field cap', () => {
+    const stories = Array.from({ length: 60_000 }, (_, i) => ({ storyId: `story-${i}`, componentName: 'Button', storyName: 'Primary', status: 'passed', renderTimeMs: 1, interactionPassed: true, structure: { n: i } }));
+    const report = { summary: { passRate: 1 }, execution: { executed: true, stories } };
+    const result = filter(JSON.stringify(report));
+    const kept = stories.map((story) => ({ ...story, structure: undefined }));
+    expect(JSON.parse(result.text)).toStrictEqual(JSON.parse(JSON.stringify({ ...report, execution: { executed: true, stories: kept } })));
+    expect(result.fields).toEqual({ summary: { passRate: 1 }, execution: { executed: true } });
+  });
+
+  it('counts a replaced captured field once', () => {
+    const big = `"${'x'.repeat(1_500_000)}"`;
+    const repeat = (member: string) => Array<string>(5).fill(member).join(',');
+    const branch = '"git":{"branch":' + big + '}';
+    const text = '{' + repeat('"summary":' + big) + ',' + repeat(branch) + '}';
+    expect(() => filter(text)).not.toThrow();
+  });
+
+  it('refuses a captured field above the cap', () => {
+    const text = JSON.stringify({ summary: 'x'.repeat(MAX_CAPTURE_BYTES) });
+    expect(() => filter(text)).toThrow(CoverageFieldsTooLargeError);
+  });
+
+  it('refuses captured fields that are above the cap together', () => {
+    const half = 'x'.repeat(MAX_CAPTURE_BYTES / 2);
+    expect(() => filter(JSON.stringify({ summary: half, qualityGate: half }))).toThrow(CoverageFieldsTooLargeError);
+  });
+
+  it('accepts nesting up to 10,000 and refuses one level more', () => {
+    const nested = (depth: number) => '['.repeat(depth) + ']'.repeat(depth);
+    expect(() => filter(nested(10_000))).not.toThrow();
+    expect(() => filter(nested(10_001))).toThrow(CoverageJsonError);
   });
 });

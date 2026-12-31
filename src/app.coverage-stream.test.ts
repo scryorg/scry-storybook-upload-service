@@ -161,6 +161,34 @@ describe('POST /upload/:project/:version/coverage, large reports', () => {
     expect(updateBuildCoverage).not.toHaveBeenCalled();
   });
 
+  it('sends parts of one size, apart from the last', async () => {
+    const { storage, post } = await setup();
+    const sizes: number[] = [];
+    const create = storage.createMultipartUpload.bind(storage);
+    vi.spyOn(storage, 'createMultipartUpload').mockImplementation(async (key, contentType) => {
+      const upload = await create(key, contentType);
+      return {
+        ...upload,
+        uploadPart: (partNumber, bytes) => {
+          sizes.push(bytes.byteLength);
+          return upload.uploadPart(partNumber, bytes);
+        },
+      };
+    });
+    expect((await post(streamOf(reportChunks(20)))).status).toBe(201);
+    expect(sizes.length).toBeGreaterThan(2);
+    expect(new Set(sizes.slice(0, -1))).toEqual(new Set([8 * 1024 * 1024]));
+    expect(sizes.at(-1)).toBeLessThanOrEqual(8 * 1024 * 1024);
+  });
+
+  it('names the field limit, not the report limit, when the fields are too large', async () => {
+    const { post, stored } = await setup();
+    const res = await post(JSON.stringify({ summary: 'x'.repeat(5 * 1024 * 1024) }));
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ error: 'Coverage report fields too large. Maximum size is 4 MiB' });
+    expect(await stored()).toBe(OLD);
+  });
+
   it('answers 413 from the declared length, before reading', async () => {
     const { post, stored } = await setup();
     const res = await post('{}', { 'content-length': String(300 * 1024 * 1024) });

@@ -51,6 +51,15 @@ describe('R2S3StorageService (Worker)', () => {
     });
   });
 
+  it('should start a multipart upload with the content type', async () => {
+    const createMultipartUpload = vi.fn(async () => ({}));
+    const storageService = new R2S3StorageService({ ...mockR2Bucket, createMultipartUpload } as never, config);
+
+    await storageService.createMultipartUpload('k.json', 'application/json');
+
+    expect(createMultipartUpload).toHaveBeenCalledWith('k.json', { httpMetadata: { contentType: 'application/json' } });
+  });
+
   it('should generate a presigned URL and return it', async () => {
     // Arrange
     const storageService = new R2S3StorageService(mockR2Bucket, config);

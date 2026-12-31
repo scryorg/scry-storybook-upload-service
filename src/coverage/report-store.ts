@@ -6,11 +6,17 @@ import { logWarn } from '../lib/log.js';
 import type { Context } from 'hono';
 import type { AppEnv } from '../app.js';
 import { normalizeCoverageInput } from './coverage.js';
-import { CoverageJsonError, CoverageReportFilter, CoverageTooLargeError } from './report-filter.js';
+import {
+  CoverageFieldsTooLargeError,
+  CoverageJsonError,
+  CoverageReportFilter,
+  CoverageTooLargeError,
+  MAX_CAPTURE_BYTES,
+} from './report-filter.js';
 
 /**
- * Largest JSON report accepted. Memory does not grow with the size; this bounds CPU and request
- * time. The edge in front of a Worker has its own request body limit, which may be lower.
+ * Largest JSON report accepted. Memory for the scan does not grow with the size (validating the
+ * collected fields does, up to MAX_CAPTURE_BYTES of input); this bounds CPU and request time. The edge in front of a Worker has its own request body limit, which may be lower.
  */
 export const COVERAGE_MAX_BYTES = 150 * 1024 * 1024;
 /** Largest multipart/form-data request: parsing a form holds several copies of it in memory. */
@@ -75,7 +81,8 @@ class PartWriter {
 }
 
 /**
- * Stream a coverage report into storage without page trees, holding one part and a few input chunks.
+ * Stream a coverage report into storage without page trees. The scan holds one part, a few input
+ * chunks and the collected fields; validation then works on those fields parsed into objects.
  * The object under `key` is left as it was unless the whole body is valid JSON with valid coverage.
  */
 export async function storeCoverageReport(
@@ -152,6 +159,11 @@ const maxBytesFor = (contentType: string) =>
  * Each logger call keeps a literal message so it can be checked statically.
  */
 export function coverageRefusal(c: Context<AppEnv>, error: unknown, contentType: string) {
+  if (error instanceof CoverageFieldsTooLargeError) {
+    logWarn(c, 'coverage fields too large', 'coverage_fields_too_large');
+    const mib = MAX_CAPTURE_BYTES / (1024 * 1024);
+    return { status: 413 as const, error: `Coverage report fields too large. Maximum size is ${mib} MiB` };
+  }
   if (error instanceof CoverageTooLargeError) {
     const mib = maxBytesFor(contentType) / (1024 * 1024);
     logWarn(c, 'coverage report too large', 'coverage_too_large');

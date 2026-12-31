@@ -6,17 +6,22 @@
  * `execution.stories[]` element (a page tree per story) is left out. On the way through, the few
  * fields the upload route reads are collected and parsed.
  *
- * The grammar accepted is exactly what `JSON.parse` accepts (plus a leading UTF-8 BOM, which the
- * text decoding of a request body already strips). All structural characters are ASCII, and UTF-8
+ * The grammar accepted is what `JSON.parse` accepts (plus a leading UTF-8 BOM, which the text
+ * decoding of a request body already strips), except that nesting deeper than MAX_DEPTH is refused. All structural characters are ASCII, and UTF-8
  * continuation bytes never collide with them, so chunk boundaries may fall anywhere.
  */
 
 export class CoverageJsonError extends Error {}
 export class CoverageTooLargeError extends Error {}
+/** The collected fields, or a single object key, are above MAX_CAPTURE_BYTES. */
+export class CoverageFieldsTooLargeError extends CoverageTooLargeError {}
 
 /** Nesting deeper than this is refused; the stack is a fixed array. */
 const MAX_DEPTH = 10_000;
-/** Cap on the bytes held for the collected fields (and object keys being matched). */
+/**
+ * Cap on the bytes held for the collected fields (and object keys being matched). It bounds what
+ * the scan holds; validating the collected fields parses them into objects, which take more.
+ */
 export const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 
 // Container kinds. Only the named ones are looked into.
@@ -107,7 +112,9 @@ export class CoverageReportFilter {
   private capture: { target: Fields; name: string; depth: number } | null = null;
   private captureParts: Uint8Array[] = [];
   private captureFrom = 0;
+  /** Bytes held right now: parts of an unfinished key or field, and the collected fields. */
   private heldBytes = 0;
+  private readonly fieldSizes = new Map<Fields, Map<string, number>>();
 
   private emitting = true;
   private emitFrom = 0;
@@ -262,8 +269,8 @@ export class CoverageReportFilter {
 
   private startRootMember(i: number): void {
     // A repeated key replaces the earlier value, as in JSON.parse.
-    if (this.key === 'execution') delete this.fields.execution;
-    else if (this.key === 'git') delete this.fields.git;
+    if (this.key === 'execution') this.forget('execution');
+    else if (this.key === 'git') this.forget('git');
     else if (ROOT_FIELDS.has(this.key)) this.startCapture(this.fields, i);
   }
 
@@ -328,6 +335,7 @@ export class CoverageReportFilter {
     const raw = this.take(this.keyParts, this.keyFrom, end);
     this.keyParts = [];
     this.key = JSON.parse(new TextDecoder().decode(raw)) as string;
+    this.heldBytes -= raw.length;
     if (this.stack[this.depth - 1] === STORY && this.key !== 'structure') {
       if (this.storyHasMember) this.emit(COMMA);
       this.storyHasMember = true;
@@ -344,13 +352,39 @@ export class CoverageReportFilter {
       this.captureParts = [];
       this.capture = null;
       capture.target[capture.name] = JSON.parse(new TextDecoder().decode(raw));
+      this.sizesOf(capture.target).set(capture.name, raw.length);
     }
     if (this.depth > 0 && this.stack[this.depth - 1] === STORY) this.stopEmitting(end);
   }
 
   private startCapture(target: Fields, i: number): void {
+    this.release(target, this.key); // a repeated key replaces the earlier value
     this.capture = { target, name: this.key, depth: this.depth };
     this.captureFrom = i;
+  }
+
+  private sizesOf(target: Fields): Map<string, number> {
+    let sizes = this.fieldSizes.get(target);
+    if (!sizes) {
+      sizes = new Map();
+      this.fieldSizes.set(target, sizes);
+    }
+    return sizes;
+  }
+
+  private release(target: Fields, name: string): void {
+    const sizes = this.sizesOf(target);
+    this.heldBytes -= sizes.get(name) ?? 0;
+    sizes.delete(name);
+    delete target[name];
+  }
+
+  /** Drop `execution` or `git` together with the members collected from it. */
+  private forget(name: 'execution' | 'git'): void {
+    const group = this.fields[name] as Fields | undefined;
+    if (!group) return;
+    for (const member of [...this.sizesOf(group).keys()]) this.release(group, member);
+    delete this.fields[name];
   }
 
   private stopEmitting(at: number): void {
@@ -367,7 +401,7 @@ export class CoverageReportFilter {
   private hold(parts: Uint8Array[], from: number, to: number): void {
     if (to <= from) return;
     this.heldBytes += to - from;
-    if (this.heldBytes > MAX_CAPTURE_BYTES) throw new CoverageTooLargeError('summary fields too large');
+    if (this.heldBytes > MAX_CAPTURE_BYTES) throw new CoverageFieldsTooLargeError('summary fields too large');
     parts.push(this.chunk.slice(from, to));
   }
 
