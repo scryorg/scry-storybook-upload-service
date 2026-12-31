@@ -17,6 +17,17 @@ export interface UploadResult {
 }
 
 /**
+ * One chunked (multipart) upload. Nothing is visible under the key until `complete`; every part
+ * except the last must be the same size, at least 5 MiB.
+ */
+export interface MultipartUpload {
+  /** `partNumber` starts at 1. The bytes may be reused by the caller once this resolves. */
+  uploadPart(partNumber: number, bytes: Uint8Array): Promise<void>;
+  complete(): Promise<UploadResult>;
+  abort(): Promise<void>;
+}
+
+/**
  * Metadata returned by a HEAD check, without downloading the object body.
  */
 export interface CapturePresignOptions {
@@ -83,6 +94,9 @@ export interface StorageService {
    * @returns A promise that resolves to an UploadResult.
    */
   upload(key: string, body: ReadableStream | Buffer, contentType: string): Promise<UploadResult>;
+
+  /** For objects written while their length is still unknown. */
+  createMultipartUpload?(key: string, contentType: string): Promise<MultipartUpload>;
 
   /**
    * Generates a presigned URL that allows a client to upload a file directly.

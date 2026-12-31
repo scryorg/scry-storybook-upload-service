@@ -3,6 +3,10 @@
 import {
   S3Client,
   PutObjectCommand,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
+  CompleteMultipartUploadCommand,
+  AbortMultipartUploadCommand,
   GetObjectCommand,
   HeadObjectCommand,
   DeleteObjectCommand,
@@ -12,7 +16,7 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Upload } from '@aws-sdk/lib-storage';
 import { createCapturePresignClient, presignBlobPut, presignCapturePut } from './storage.capture-presign.js';
-import { StorageService, BlobPresignOptions, CapturePresignOptions, StorageKeyPage, StorageObjectMeta, StorageObjectRange, UploadResult } from './storage.service.js';
+import { StorageService, BlobPresignOptions, CapturePresignOptions, StorageKeyPage, StorageObjectMeta, StorageObjectRange, UploadResult, MultipartUpload } from './storage.service.js';
 import { Readable } from 'stream';
 
 /** True for the S3/R2 "not found" errors both HeadObject and GetObject can throw. */
@@ -74,6 +78,27 @@ export class R2S3StorageService implements StorageService {
       url: `${this.publicUrlBase}/${key}`,
       path: key,
       versionId: result.VersionId,
+    };
+  }
+
+  async createMultipartUpload(key: string, contentType: string): Promise<MultipartUpload> {
+    const target = { Bucket: this.bucketName, Key: key };
+    const { UploadId } = await this.s3.send(new CreateMultipartUploadCommand({ ...target, ContentType: contentType }));
+    const parts: { PartNumber: number; ETag?: string }[] = [];
+    return {
+      uploadPart: async (PartNumber, Body) => {
+        const { ETag } = await this.s3.send(new UploadPartCommand({ ...target, UploadId, PartNumber, Body }));
+        parts.push({ PartNumber, ETag });
+      },
+      complete: async () => {
+        const result = await this.s3.send(
+          new CompleteMultipartUploadCommand({ ...target, UploadId, MultipartUpload: { Parts: parts } })
+        );
+        return { url: `${this.publicUrlBase}/${key}`, path: key, versionId: result.VersionId };
+      },
+      abort: async () => {
+        await this.s3.send(new AbortMultipartUploadCommand({ ...target, UploadId }));
+      },
     };
   }
 

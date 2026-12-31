@@ -33,6 +33,7 @@ import type { ClipSignalConfig } from './captures/clip-signal.js';
 import { dashboardDoor } from './middleware/dashboard-door.js';
 import { extractGitContext, normalizeCoverageInput } from './coverage/coverage.js';
 import { parseMultipartFormData } from './utils/multipart.js';
+import { coverageRefusal, coverageRequestBody, storeCoverageReport, type StoredCoverage } from './coverage/report-store.js';
 import { ciEventFields, mergeCiTimings, parseCiTimings, type CiTimings, type CiTimingsParse } from './ci-timings/ci-timings.js';
 import { parseSourceKey } from './bundle/source-key.js';
 import { readBoundedZip, DEFAULT_BOUNDED_ZIP_LIMITS } from './bundle/bounded-zip.js';
@@ -640,6 +641,14 @@ const coverageUploadRoute = createRoute({
         },
       },
     },
+    413: {
+      description: 'Coverage report too large',
+      content: {
+        'application/json': {
+          schema: ErrorResponseSchema,
+        },
+      },
+    },
     500: {
       description: 'Internal server error',
       content: {
@@ -651,17 +660,13 @@ const coverageUploadRoute = createRoute({
   },
 });
 
-// 25 vs. 15: coverage upload's dual-path body parsing (native multipart, then a busboy fallback,
-// then a plain-JSON path) plus its own validation/provenance-write steps. Same reasoning as
-// uploadRoute above: a real decomposition belongs in its own reviewed change with its own
-// regression tests, not folded into this lint-wiring pass.
-// eslint-disable-next-line sonarjs/cognitive-complexity
 app.openapi(coverageUploadRoute, async (c) => {
   try {
     const storage = c.var.storage;
     const firestore = c.var.firestore;
     const { project, version } = c.req.valid('param');
-    const contentTypeHeader = c.req.header('content-type') || '';
+    const contentType = c.req.header('content-type') || '';
+    const startedAt = Date.now();
 
     log.debug('coverage request received', reqFields(c));
 
@@ -678,79 +683,32 @@ app.openapi(coverageUploadRoute, async (c) => {
     }
     c.set('buildId', build.id);
 
-    // Handle both JSON body and multipart form data
-    const contentType = contentTypeHeader;
-    let coveragePayload: unknown;
-
-    if (contentType.includes('multipart/form-data')) {
-      // Handle multipart - coverage JSON file upload
-      try {
-        const formData = await c.req.formData();
-        const file = (formData.get('file') as File | null) || (formData.get('coverage') as File | null);
-
-        if (!file) {
-          logWarn(c, 'no coverage file provided', 'coverage_file_missing');
-          return c.json({ error: 'No coverage file provided' }, 400);
-        }
-
-        const fileContent = await file.text();
-        coveragePayload = JSON.parse(fileContent);
-      } catch {
-        // Native multipart parsing failed (e.g. not actually multipart, or Hono's
-        // FormData parser choked on it) -- fall back to busboy below rather than
-        // surfacing this specific error, since the busboy path may still succeed.
-        try {
-          log.debug('multipart parse failed using busboy', reqFields(c));
-          const parsed = await parseMultipartFormData(c.req.raw);
-          const file = parsed.files.file || parsed.files.coverage;
-
-          if (!file) {
-            logWarn(c, 'no coverage file provided', 'coverage_file_missing');
-            return c.json({ error: 'No coverage file provided' }, 400);
-          }
-
-          const fileContent = await file.text();
-          coveragePayload = JSON.parse(fileContent);
-        } catch {
-          logWarn(c, 'invalid coverage json', 'coverage_json_invalid');
-          return c.json({ error: 'Invalid coverage JSON' }, 400);
-        }
-      }
-    } else {
-      try {
-        coveragePayload = await c.req.json();
-      } catch {
-        logWarn(c, 'invalid coverage json', 'coverage_json_invalid');
-        return c.json({ error: 'Invalid coverage JSON' }, 400);
-      }
-    }
-
-
-    // Always upload raw JSON to R2
-    const coverageKey = `${project}/${version}/coverage-report.json`;
-    const coverageBody = new Blob([JSON.stringify(coveragePayload)]).stream();
-    const coverageResult = await storage.upload(coverageKey, coverageBody, 'application/json');
-
-    let coverage: BuildCoverage;
+    // The report is streamed to storage; it only replaces the stored one once it has been
+    // read completely and validated.
+    let stored: StoredCoverage;
     try {
-      coverage = normalizeCoverageInput(coveragePayload, {
-        reportUrl: coverageResult.url,
-      }) as BuildCoverage;
-    } catch {
-      logWarn(c, 'coverage normalization failed', 'coverage_normalize_failed');
-      return c.json({ error: 'Invalid coverage data' }, 400);
+      const { body, maxBytes } = await coverageRequestBody(c.req.raw, contentType);
+      stored = await storeCoverageReport(storage, `${project}/${version}/coverage-report.json`, body, maxBytes);
+    } catch (error) {
+      const refusal = coverageRefusal(error, contentType);
+      if (!refusal) throw error;
+      logWarn(c, refusal.line, refusal.code);
+      return c.json({ error: refusal.error }, refusal.status);
     }
 
     // Update build with coverage data
-    await firestore.updateBuildCoverage(project, build.id, coverage);
-    log.info('build coverage updated', reqFields(c));
+    await firestore.updateBuildCoverage(project, build.id, stored.coverage);
+    log.info('build coverage updated', reqFields(c, {
+      ms: Date.now() - startedAt,
+      attrs: { 'delta.bytes_sent': stored.bytesIn, 'delta.bytes': stored.bytesOut },
+    }));
 
     // And with where the build came from. Separate from the coverage write
     // because provenance is not coverage data and outlives it: the build
     // document is what the indexer reads to stamp build_sha on every row.
     // Failure here must not fail an upload that has already succeeded — the
     // rows simply report their freshness as unknown.
-    const gitContext = extractGitContext(coveragePayload);
+    const gitContext = extractGitContext(stored.fields);
     if (gitContext.commitSha || gitContext.branch) {
       await recordBuildProvenance(firestore, project, build, 'coverage', gitContext, c);
     }
@@ -760,7 +718,7 @@ app.openapi(coverageUploadRoute, async (c) => {
         success: true,
         message: 'Coverage uploaded successfully',
         buildId: build.id,
-        coverageUrl: coverageResult.url,
+        coverageUrl: stored.coverage.reportUrl,
       },
       201
     );
