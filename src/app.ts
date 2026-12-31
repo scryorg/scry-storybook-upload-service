@@ -690,9 +690,8 @@ app.openapi(coverageUploadRoute, async (c) => {
       const { body, maxBytes } = await coverageRequestBody(c.req.raw, contentType);
       stored = await storeCoverageReport(storage, `${project}/${version}/coverage-report.json`, body, maxBytes);
     } catch (error) {
-      const refusal = coverageRefusal(error, contentType);
+      const refusal = coverageRefusal(c, error, contentType);
       if (!refusal) throw error;
-      logWarn(c, refusal.line, refusal.code);
       return c.json({ error: refusal.error }, refusal.status);
     }
 

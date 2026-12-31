@@ -2,6 +2,9 @@ import type { StorageService, MultipartUpload, UploadResult } from '../services/
 import type { BuildCoverage } from '../services/firestore/firestore.types.js';
 import { parseMultipartFormData } from '../utils/multipart.js';
 import { readCapped } from '../utils/read-capped.js';
+import { logWarn } from '../lib/log.js';
+import type { Context } from 'hono';
+import type { AppEnv } from '../app.js';
 import { normalizeCoverageInput } from './coverage.js';
 import { CoverageJsonError, CoverageReportFilter, CoverageTooLargeError } from './report-filter.js';
 
@@ -144,20 +147,27 @@ export async function coverageRequestBody(
 const maxBytesFor = (contentType: string) =>
   contentType.includes('multipart/form-data') ? COVERAGE_FORM_MAX_BYTES : COVERAGE_MAX_BYTES;
 
-/** The answer and log line for a report that is refused; undefined for anything else (a real failure). */
-export function coverageRefusal(error: unknown, contentType: string) {
+/**
+ * Logs why a report is refused and gives the answer; undefined for anything else (a real failure).
+ * Each logger call keeps a literal message so it can be checked statically.
+ */
+export function coverageRefusal(c: Context<AppEnv>, error: unknown, contentType: string) {
   if (error instanceof CoverageTooLargeError) {
     const mib = maxBytesFor(contentType) / (1024 * 1024);
-    return { status: 413 as const, code: 'coverage_too_large', line: 'coverage report too large', error: `Coverage report too large. Maximum size is ${mib} MiB` };
+    logWarn(c, 'coverage report too large', 'coverage_too_large');
+    return { status: 413 as const, error: `Coverage report too large. Maximum size is ${mib} MiB` };
   }
   if (error instanceof CoverageFileMissingError) {
-    return { status: 400 as const, code: 'coverage_file_missing', line: 'no coverage file provided', error: 'No coverage file provided' };
+    logWarn(c, 'no coverage file provided', 'coverage_file_missing');
+    return { status: 400 as const, error: 'No coverage file provided' };
   }
   if (error instanceof CoverageJsonError) {
-    return { status: 400 as const, code: 'coverage_json_invalid', line: 'invalid coverage json', error: 'Invalid coverage JSON' };
+    logWarn(c, 'invalid coverage json', 'coverage_json_invalid');
+    return { status: 400 as const, error: 'Invalid coverage JSON' };
   }
   if (error instanceof CoverageShapeError) {
-    return { status: 400 as const, code: 'coverage_normalize_failed', line: 'coverage normalization failed', error: 'Invalid coverage data' };
+    logWarn(c, 'coverage normalization failed', 'coverage_normalize_failed');
+    return { status: 400 as const, error: 'Invalid coverage data' };
   }
   return undefined;
 }
